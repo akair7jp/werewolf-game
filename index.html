@@ -156,6 +156,23 @@ hr{border:0;border-top:1px solid #374151;margin:14px 0}
   background:#dc2626;
   border-color:#fecaca;
 }
+.roleLover{
+  background:#500724;
+  border-color:#f472b6;
+  color:#fdf2f8;
+}
+.roleFox{
+  background:#431407;
+  border-color:#fb923c;
+  color:#fff7ed;
+}
+.roleTotal{
+  font-size:17px;
+  font-weight:900;
+  margin:12px 0;
+}
+.roleTotal.ok{color:#4ade80}
+.roleTotal.ng{color:#fca5a5}
 </style>
 </head>
 
@@ -170,6 +187,8 @@ hr{border:0;border-top:1px solid #374151;margin:14px 0}
 <section id="home" class="card">
   <h2>ゲームを開始するには下のボタンを押してください ↓</h2>
   <button onclick="show('localType')">ゲーム開始（設定）</button>
+  <button id="resumeGameBtn" class="green hidden" onclick="resumeSavedGame()">保存されたゲームを再開</button>
+  <button id="deleteSavedGameBtn" class="gray hidden" onclick="deleteSavedGame()">保存された進行を削除</button>
 </section>
 
 <section id="localType" class="card hidden">
@@ -194,15 +213,26 @@ hr{border:0;border-top:1px solid #374151;margin:14px 0}
   <div class="card">
     <h2 id="setupTitle">ゲーム設定</h2>
     <label>人数 4〜15人</label>
-    <input id="playerCount" type="number" min="4" max="15" value="6" onchange="applyPlayerCount()" oninput="saveSettings()">
+    <input id="playerCount" type="number" min="4" max="15" step="1" value="6" onchange="applyPlayerCount()" oninput="saveSettings(); updateRoleTotal()">
     <button onclick="applyPlayerCount()">人数を反映</button>
     <p class="note">プレイヤー名の右にある ↑ ↓ で順番を入れ替えできます。</p>
     <div id="playerInputs"></div>
   </div>
 
   <div class="card">
+    <h2>ルール設定</h2>
+    <label for="firstNightRestriction">初夜の能力制限</label>
+    <select id="firstNightRestriction" onchange="saveSettings()">
+      <option value="disabled" selected>無効（初夜から全役職が能力を使える）</option>
+      <option value="enabled">有効（初夜は占い師以外、能力を使えない）</option>
+    </select>
+    <p class="note">デフォルトは無効です。有効にすると、初夜は占い師だけが特殊能力を使えます。</p>
+  </div>
+
+  <div class="card">
     <h2>役職人数</h2>
     <p class="note">役職の合計がプレイヤー人数と同じになるようにしてください。</p>
+    <div id="roleTotalText" class="roleTotal ng">役職合計：0 / 6人</div>
     <div id="roleInputs" class="grid"></div>
 
     <button onclick="startGame()">ゲーム開始</button>
@@ -219,6 +249,7 @@ hr{border:0;border-top:1px solid #374151;margin:14px 0}
     <div id="revealBox" class="roleBox hidden"></div>
     <button id="revealBtn" onclick="showRole()">役職を見る</button>
     <button id="revealNextBtn" class="hidden" onclick="nextReveal()">隠して次の人へ</button>
+    <button class="gray" onclick="quitGame()">ゲームを中断して設定に戻る</button>
   </div>
 </section>
 
@@ -232,7 +263,9 @@ hr{border:0;border-top:1px solid #374151;margin:14px 0}
       <div id="dayTimerText" class="timerText">5:00</div>
     </div>
     <div id="winnerBox" class="roleBox hidden"></div>
+    <div id="finalRolesBox" class="hidden"></div>
     <div id="mainAction"></div>
+    <button class="gray" onclick="quitGame()">ゲームを中断して設定に戻る</button>
   </div>
 
   <div class="card">
@@ -260,8 +293,9 @@ hr{border:0;border-top:1px solid #374151;margin:14px 0}
     <hr>
 
     <h3>追放処理</h3>
+    <p class="note">追放は昼の間だけ行えます。</p>
     <select id="executeTarget"></select>
-    <button class="red" onclick="hostExecute()">選んだ人を追放する</button>
+    <button id="hostExecuteBtn" class="red" onclick="hostExecute()">選んだ人を追放する</button>
   </div>
 
   <div class="card">
@@ -275,6 +309,7 @@ hr{border:0;border-top:1px solid #374151;margin:14px 0}
     <h2 id="passTitle"></h2>
     <p id="passGuide" class="note"></p>
     <div id="passContent"></div>
+    <button class="gray" onclick="quitGame()">ゲームを中断して設定に戻る</button>
   </div>
 </section>
 
@@ -297,21 +332,22 @@ const ROLES = [
 ];
 
 const DESC = {
-  "市民":"特殊能力はありません。",
-  "占い師":"夜に1人を占い、人狼かどうか確認できる。",
-  "霊媒師":"追放された人が人狼かどうか確認できる。",
-  "騎士":"夜に1人を守れる。ただし、自分は守れない。",
-  "恋人":"お互いに把握することができる。",
-  "パン屋":"パンを焼ける市民。",
-  "人狼":"＜人狼陣営＞市民を襲撃する。",
-  "狂人":"＜人狼陣営＞人狼が誰かは分からない。",
-  "狂信者":"＜人狼陣営＞人狼が誰か分かる。",
-  "復讐者":"＜独立した陣営＞一度だけ夜の行動で一人を選んで仇敵にする。どこかの陣営が勝利した時に、仇敵は死亡していて、自分は生存していれば追加勝利となる。最後まで仇敵を選ばないと、敗北する。",
-  "吸血鬼":"＜独立した陣営＞ゲーム終了時に生き残ることによって勝利を収めることができる。",
-  "妖狐":"＜独立した陣営＞夜の行動で人狼に襲撃されても死亡しない｡"
+  "市民":"＜市民陣営＞特殊能力はありません。",
+  "占い師":"＜市民陣営＞夜に1人を占い、人狼かどうか確認できる。妖狐を占うと呪殺する。",
+  "霊媒師":"＜市民陣営＞その日に追放された人が人狼かどうか確認できる。",
+  "騎士":"＜市民陣営＞夜に1人を人狼の襲撃から守れる。ただし、自分は守れない。",
+  "恋人":"＜恋人陣営＞お互いに把握することができる。片方が死亡すると、もう片方も後を追って死亡する。ゲーム終了時に2人とも生存していれば恋人陣営の勝利となる。勝敗判定では市民として数える。",
+  "パン屋":"＜市民陣営＞パンを焼ける市民。",
+  "人狼":"＜人狼陣営＞夜に1人を襲撃する。",
+  "狂人":"＜人狼陣営＞人狼が誰かは分からない。勝敗判定では市民として数える。",
+  "狂信者":"＜人狼陣営＞人狼が誰か分かる。勝敗判定では市民として数える。",
+  "復讐者":"＜その他の陣営＞一度だけ夜の行動で一人を選んで仇敵にする。どこかの陣営が勝利した時に、仇敵は死亡していて、自分は生存していれば追加勝利となる。最後まで仇敵を選ばないと、敗北する。勝敗判定では市民として数える。",
+  "吸血鬼":"＜独立した陣営＞ゲーム終了時に生存していれば追加勝利となる。勝敗判定の人数には数えない。",
+  "妖狐":"＜妖狐陣営＞人狼に襲撃されても死亡しないが、占い師に占われると呪殺される。市民陣営か人狼陣営の勝利条件が成立した時に生存していれば、妖狐陣営の勝利となる（恋人陣営が優先）。勝敗判定の人数には数えない。"
 };
 
 const SAVE_KEY = "werewolf_local_settings_v2";
+const GAME_SAVE_KEY = "werewolf_local_game_v1";
 const $ = id => document.getElementById(id);
 
 function esc(s){
@@ -332,7 +368,10 @@ let phase = "day";
 let logs = [];
 let winner = "";
 let lastExecuted = null;
+let lastExecutedDay = 0;
 let lastKilled = null;
+let firstNightRestrictionEnabled = false;
+let currentScreen = "home";
 
 let passType = "";
 let passIndex = 0;
@@ -340,12 +379,15 @@ let passPlayers = [];
 let tempVotes = {};
 let tempActions = {};
 let selectedChoice = "";
+let voteCandidateIds = null;
+let pendingTieCandidateIds = [];
 let dayTimerSeconds = 300;
 let dayTimerInterval = null;
 let timerDayKey = "";
 let breadGoneLogged = false;
 
 function show(id){
+  currentScreen = id;
   ["home","localType","setup","reveal","game","passScreen"].forEach(x => {
     $(x).classList.add("hidden");
   });
@@ -354,10 +396,154 @@ function show(id){
   if(id !== "game"){
     stopDayTimer();
   }
+
+  if(id === "home"){
+    updateSavedGameButtons();
+  }
 }
 
 function resetPage(){
+  clearSavedGame();
+  players = [];
+  winner = "";
   show("localType");
+}
+
+function saveGameState(){
+  if(!players.length || !["reveal","game","passScreen"].includes(currentScreen)){
+    return;
+  }
+
+  try{
+    localStorage.setItem(GAME_SAVE_KEY, JSON.stringify({
+      version:1,
+      screen:currentScreen,
+      gameMode,
+      players,
+      revealIndex,
+      day,
+      phase,
+      logs,
+      winner,
+      lastExecuted,
+      lastExecutedDay,
+      lastKilled,
+      firstNightRestrictionEnabled,
+      passType,
+      passIndex,
+      passPlayerIds:passPlayers.map(p => p.id),
+      tempVotes,
+      tempActions,
+      voteCandidateIds,
+      pendingTieCandidateIds,
+      dayTimerSeconds,
+      timerDayKey,
+      breadGoneLogged
+    }));
+  }catch(e){
+    console.warn("進行状況の保存に失敗しました", e);
+  }
+}
+
+function loadSavedGame(){
+  try{
+    const raw = localStorage.getItem(GAME_SAVE_KEY);
+    if(!raw) return null;
+    const saved = JSON.parse(raw);
+    if(!saved || !Array.isArray(saved.players) || saved.players.length === 0){
+      return null;
+    }
+    return saved;
+  }catch(e){
+    console.warn("進行状況の読み込みに失敗しました", e);
+    return null;
+  }
+}
+
+function clearSavedGame(){
+  try{
+    localStorage.removeItem(GAME_SAVE_KEY);
+  }catch(e){
+    console.warn("進行状況の削除に失敗しました", e);
+  }
+}
+
+function updateSavedGameButtons(){
+  const hasSavedGame = !!loadSavedGame();
+  $("resumeGameBtn")?.classList.toggle("hidden", !hasSavedGame);
+  $("deleteSavedGameBtn")?.classList.toggle("hidden", !hasSavedGame);
+}
+
+function deleteSavedGame(){
+  if(!confirm("保存されたゲームの進行を削除しますか？")){
+    return;
+  }
+  clearSavedGame();
+  updateSavedGameButtons();
+  alert("保存された進行を削除しました。");
+}
+
+function resumeSavedGame(){
+  const saved = loadSavedGame();
+  if(!saved){
+    alert("保存されたゲームがありません。");
+    updateSavedGameButtons();
+    return;
+  }
+
+  gameMode = saved.gameMode === "auto" ? "auto" : "host";
+  players = saved.players;
+  revealIndex = Math.max(0, Math.min(Number(saved.revealIndex) || 0, players.length - 1));
+  day = Math.max(1, Number(saved.day) || 1);
+  phase = saved.phase || "day";
+  logs = Array.isArray(saved.logs) ? saved.logs : [];
+  winner = saved.winner || "";
+  lastExecuted = saved.lastExecuted || null;
+  lastExecutedDay = Number(saved.lastExecutedDay) || 0;
+  lastKilled = saved.lastKilled || null;
+  firstNightRestrictionEnabled = !!saved.firstNightRestrictionEnabled;
+  passType = saved.passType || "";
+  passIndex = Math.max(0, Number(saved.passIndex) || 0);
+  passPlayers = (saved.passPlayerIds || [])
+    .map(id => players.find(p => p.id === id))
+    .filter(Boolean);
+  tempVotes = saved.tempVotes || {};
+  tempActions = saved.tempActions || {};
+  voteCandidateIds = Array.isArray(saved.voteCandidateIds) ? saved.voteCandidateIds : null;
+  pendingTieCandidateIds = Array.isArray(saved.pendingTieCandidateIds) ? saved.pendingTieCandidateIds : [];
+  dayTimerSeconds = Math.max(0, Number(saved.dayTimerSeconds ?? 300));
+  timerDayKey = saved.timerDayKey || "";
+  breadGoneLogged = !!saved.breadGoneLogged;
+  selectedChoice = "";
+
+  if(saved.screen === "reveal"){
+    show("reveal");
+    setupReveal();
+  }else if(saved.screen === "passScreen" && passPlayers.length){
+    show("passScreen");
+    renderPassIntro();
+  }else{
+    show("game");
+    renderGame();
+  }
+}
+
+function quitGame(){
+  if(!confirm("ゲームを中断して設定画面に戻りますか？\n保存された進行は削除されます。")){
+    return;
+  }
+
+  const mode = gameMode;
+  clearSavedGame();
+  players = [];
+  winner = "";
+  passPlayers = [];
+  tempVotes = {};
+  tempActions = {};
+  voteCandidateIds = null;
+  pendingTieCandidateIds = [];
+  stopDayTimer();
+  startSetup(mode);
 }
 
 function formatTimer(seconds){
@@ -402,26 +588,57 @@ function startDayTimerIfNeeded(){
       timerText.textContent = formatTimer(dayTimerSeconds);
     }
 
+    if(dayTimerSeconds % 5 === 0){
+      saveGameState();
+    }
+
     if(dayTimerSeconds <= 0){
       stopDayTimer();
     }
   }, 1000);
 }
 
+function normalizeCount(value, fallback=0){
+  const n = Number(value);
+  if(!Number.isFinite(n)) return fallback;
+  return Math.trunc(n);
+}
+
 function saveSettings(){
   try{
-    const count = Number($("playerCount")?.value || 6);
+    const count = normalizeCount($("playerCount")?.value, 6);
     const names = [...document.querySelectorAll("#playerInputs input")].map(x => x.value);
     const roles = {};
+    const firstNightRestriction = $("firstNightRestriction")?.value === "enabled"
+      ? "enabled"
+      : "disabled";
 
     document.querySelectorAll(".roleCount").forEach(input => {
-      roles[input.dataset.role] = Number(input.value) || 0;
+      roles[input.dataset.role] = Math.max(0, Math.min(15, normalizeCount(input.value)));
     });
 
-    localStorage.setItem(SAVE_KEY, JSON.stringify({count,names,roles}));
+    localStorage.setItem(SAVE_KEY, JSON.stringify({
+      count,
+      names,
+      roles,
+      firstNightRestriction
+    }));
   }catch(e){
     console.warn("設定保存に失敗しました", e);
   }
+}
+
+function updateRoleTotal(){
+  const totalText = $("roleTotalText");
+  if(!totalText) return;
+
+  const playerTotal = normalizeCount($("playerCount")?.value, 0);
+  const roleTotal = [...document.querySelectorAll(".roleCount")]
+    .reduce((sum,input) => sum + Math.max(0, Math.min(15, normalizeCount(input.value))), 0);
+
+  totalText.textContent = `役職合計：${roleTotal} / ${playerTotal}人`;
+  totalText.classList.toggle("ok", roleTotal === playerTotal);
+  totalText.classList.toggle("ng", roleTotal !== playerTotal);
 }
 
 function loadSettings(){
@@ -443,6 +660,7 @@ function clearSavedSettings(){
   }
 
   $("playerCount").value = 6;
+  $("firstNightRestriction").value = "disabled";
   $("playerInputs").innerHTML = "";
   $("roleInputs").innerHTML = "";
 
@@ -467,14 +685,16 @@ function startSetup(mode){
   if(saved && saved.count){
     $("playerCount").value = saved.count;
   }
+  $("firstNightRestriction").value = saved?.firstNightRestriction === "enabled"
+    ? "enabled"
+    : "disabled";
 
   show("setup");
   applyPlayerCount();
 }
 
 function clampCount(){
-  let n = Number($("playerCount").value);
-  if(isNaN(n)) n = 4;
+  let n = normalizeCount($("playerCount").value, 4);
   n = Math.max(4, Math.min(15, n));
   $("playerCount").value = n;
   return n;
@@ -532,6 +752,7 @@ function applyPlayerCount(forceDefault=false){
   }
 
   makeRoleInputs(n, forceDefault ? null : (saved?.roles || null));
+  updateRoleTotal();
 
   if(!forceDefault){
     saveSettings();
@@ -561,17 +782,21 @@ function makeRoleInputs(n, savedRoles=null){
 
   ROLES.forEach(role => {
     const div = document.createElement("div");
+    const value = Math.max(0, Math.min(15, normalizeCount(r[role])));
     div.innerHTML = `
       <label>${role}</label>
-      <input class="roleCount" data-role="${role}" type="number" min="0" max="15" value="${r[role] ?? 0}" oninput="saveSettings()">
+      <input class="roleCount" data-role="${role}" type="number" min="0" max="15" step="1" value="${value}" oninput="saveSettings(); updateRoleTotal()" onchange="this.value=Math.max(0,Math.min(15,Math.trunc(Number(this.value)||0))); saveSettings(); updateRoleTotal()">
     `;
     $("roleInputs").appendChild(div);
   });
+
+  updateRoleTotal();
 }
 
 function setRecommendedRoles(){
   makeRoleInputs(clampCount(), null);
   saveSettings();
+  updateRoleTotal();
 }
 
 function collectRoles(){
@@ -579,14 +804,20 @@ function collectRoles(){
 
   document.querySelectorAll(".roleCount").forEach(input => {
     const role = input.dataset.role;
-    const num = Math.max(0, Number(input.value) || 0);
+    const num = Math.max(0, Math.min(15, normalizeCount(input.value)));
+    input.value = num;
 
     for(let i=0;i<num;i++){
       pool.push(role);
     }
   });
 
+  updateRoleTotal();
   return pool;
+}
+
+function citizenCountForRoles(roles){
+  return roles.filter(role => role !== "人狼" && role !== "妖狐" && role !== "吸血鬼").length;
 }
 
 function shuffle(arr){
@@ -605,16 +836,47 @@ function startGame(){
 
   const n = clampCount();
   const pool = collectRoles();
+  const names = [];
+
+  for(let i=0;i<n;i++){
+    names.push($("player"+i).value.trim() || "プレイヤー" + (i+1));
+  }
+
+  const duplicateNames = [...new Set(names.filter((name,index) => names.indexOf(name) !== index))];
+  if(duplicateNames.length){
+    alert("プレイヤー名が重複しています：" + duplicateNames.join("、"));
+    return;
+  }
 
   if(pool.length !== n){
     alert("役職の合計を " + n + " 人にしてください。現在は " + pool.length + " 人です。");
     return;
   }
 
-  if(!pool.includes("人狼")){
+  const wolfCount = pool.filter(role => role === "人狼").length;
+  if(wolfCount === 0){
     alert("人狼を最低１人入れてください。");
     return;
   }
+
+  const loverCount = pool.filter(role => role === "恋人").length;
+  if(loverCount % 2 !== 0){
+    alert("恋人は偶数人にしてください。現在は " + loverCount + " 人です。");
+    return;
+  }
+
+  const citizenCount = citizenCountForRoles(pool);
+  if(wolfCount >= citizenCount){
+    alert(
+      "開始時点で勝敗が決まってしまう配役です。\n" +
+      "人狼：" + wolfCount + "人 / 市民として数える役職：" + citizenCount + "人\n" +
+      "人狼の数が、市民として数える役職の数より少なくなるようにしてください。"
+    );
+    return;
+  }
+
+  firstNightRestrictionEnabled = $("firstNightRestriction").value === "enabled";
+  saveSettings();
 
   const roles = shuffle(pool);
   players = [];
@@ -622,7 +884,7 @@ function startGame(){
   for(let i=0;i<n;i++){
     players.push({
       id:"p" + i,
-      name:$("player"+i).value.trim() || "プレイヤー" + (i+1),
+      name:names[i],
       role:roles[i],
       alive:true,
       result:"",
@@ -637,16 +899,28 @@ function startGame(){
   revealIndex = 0;
   day = 1;
   phase = "day";
+  passType = "";
+  passIndex = 0;
+  passPlayers = [];
+  tempVotes = {};
+  tempActions = {};
+  voteCandidateIds = null;
+  pendingTieCandidateIds = [];
   timerDayKey = "";
   dayTimerSeconds = 300;
   breadGoneLogged = false;
-  logs = ["ゲーム開始"];
+  logs = [
+    "ゲーム開始",
+    "初夜の能力制限：" + (firstNightRestrictionEnabled ? "有効" : "無効")
+  ];
   winner = "";
   lastExecuted = null;
+  lastExecutedDay = 0;
   lastKilled = null;
 
   show("reveal");
   setupReveal();
+  saveGameState();
 }
 
 function setupSpecialRoles(){
@@ -672,16 +946,21 @@ function setupReveal(){
   $("revealBox").textContent = "";
   $("revealBtn").classList.remove("hidden");
   $("revealNextBtn").classList.add("hidden");
+  saveGameState();
 }
 
 function roleTeam(role){
   if(role === "人狼" || role === "狂人" || role === "狂信者") return "wolf";
-  if(role === "復讐者" || role === "吸血鬼" || role === "妖狐") return "independent";
+  if(role === "恋人") return "lover";
+  if(role === "妖狐") return "fox";
+  if(role === "復讐者" || role === "吸血鬼") return "independent";
   return "village";
 }
 
 function roleClassFor(role){
   if(roleTeam(role) === "wolf") return "roleWolf";
+  if(roleTeam(role) === "lover") return "roleLover";
+  if(roleTeam(role) === "fox") return "roleFox";
   if(roleTeam(role) === "independent") return "roleWolf";
   return "roleVillage";
 }
@@ -710,14 +989,6 @@ function roleTextFor(p){
     text += targetName
       ? "\n\n仇敵：" + targetName
       : "\n\n仇敵：未選択";
-  }
-
-  if(p.role === "吸血鬼"){
-    text += "\n\n勝利条件：ゲーム終了時に生存していること。";
-  }
-
-  if(p.role === "妖狐"){
-    text += "\n\n特徴：人狼に襲撃されても死亡しない。";
   }
 
   if(p.result){
@@ -752,14 +1023,54 @@ function alivePlayers(){
   return players.filter(p => p.alive);
 }
 
+function killPlayer(p, logMessage="", loverLogPrefix=""){
+  if(!p || !p.alive) return false;
+
+  p.alive = false;
+  if(logMessage){
+    logs.push(logMessage);
+  }
+
+  const lover = p.loverId
+    ? players.find(x => x.id === p.loverId)
+    : null;
+
+  if(lover && lover.alive){
+    lover.alive = false;
+    logs.push(loverLogPrefix + lover.name + " は恋人の後を追って死亡した");
+  }
+
+  return true;
+}
+
 function baseWinner(){
   const alive = alivePlayers();
   const wolves = alive.filter(p => p.role === "人狼").length;
-  const villagers = alive.filter(p => roleTeam(p.role) === "village").length;
+  const citizenCount = citizenCountForRoles(alive.map(p => p.role));
 
   if(wolves === 0) return "市民陣営の勝利";
-  if(wolves >= villagers) return "人狼陣営の勝利";
+  if(wolves >= citizenCount) return "人狼陣営の勝利";
   return "";
+}
+
+function survivingLoverPairs(){
+  const pairs = [];
+  const seen = new Set();
+
+  players.forEach(p => {
+    if(p.role !== "恋人" || !p.alive || !p.loverId || seen.has(p.id)){
+      return;
+    }
+
+    const lover = players.find(x => x.id === p.loverId);
+    if(lover && lover.alive){
+      pairs.push([p, lover]);
+      seen.add(p.id);
+      seen.add(lover.id);
+    }
+  });
+
+  return pairs;
 }
 
 function judge(){
@@ -773,10 +1084,6 @@ function judge(){
       additions.push(`${p.name}（吸血鬼）の追加勝利`);
     }
 
-    if(p.role === "妖狐" && p.alive){
-      additions.push(`${p.name}（妖狐）の追加勝利`);
-    }
-
     if(p.role === "復讐者"){
       const target = players.find(x => x.id === p.revengeTargetId);
       if(p.alive && target && !target.alive){
@@ -785,15 +1092,30 @@ function judge(){
     }
   });
 
+  const loverPairs = survivingLoverPairs();
+  let mainWinner = base;
+
+  if(loverPairs.length){
+    mainWinner = "恋人陣営の勝利\n" + loverPairs
+      .map(pair => pair.map(p => p.name).join("・"))
+      .join("\n");
+  }else{
+    const foxes = alivePlayers().filter(p => p.role === "妖狐");
+    if(foxes.length){
+      mainWinner = "妖狐陣営の勝利\n" + foxes.map(p => p.name).join("、");
+    }
+  }
+
   return additions.length
-    ? base + "\n" + additions.join("\n")
-    : base;
+    ? mainWinner + "\n" + additions.join("\n")
+    : mainWinner;
 }
 
 function phaseName(){
   return {
     day:"昼",
     vote:"投票",
+    tie:"投票同数",
     night:"夜",
     result:"朝"
   }[phase] || phase;
@@ -805,6 +1127,9 @@ function displayDay(){
 
 function guide(){
   if(winner) return "ゲーム終了です。";
+  if(phase === "tie"){
+    return "投票が同数でした。同数だった候補同士で再投票するか、追放なしで夜へ進むか選んでください。";
+  }
 
   if(gameMode === "host"){
     if(phase === "day") return "議論してください。追放対象はホストが下の操作から選びます。";
@@ -836,6 +1161,26 @@ function renderGame(){
   $("winnerBox").classList.toggle("hidden", !winner);
   $("winnerBox").textContent = winner;
 
+  const finalRolesBox = $("finalRolesBox");
+  finalRolesBox.classList.toggle("hidden", !winner);
+  finalRolesBox.innerHTML = winner ? `
+    <h3>全員の役職</h3>
+    ${players.map(p => {
+      const loverName = p.role === "恋人" ? getPlayerNameById(p.loverId) : "";
+      const revengeName = p.role === "復讐者" ? getPlayerNameById(p.revengeTargetId) : "";
+      const extra = [
+        loverName ? `恋人：${esc(loverName)}` : "",
+        revengeName ? `仇敵：${esc(revengeName)}` : ""
+      ].filter(Boolean).join(" / ");
+
+      return `
+        <div class="playerCard ${p.alive ? "" : "dead"}">
+          ${esc(p.name)}：${esc(p.role)} / ${p.alive ? "生存" : "死亡"}${extra ? " / " + extra : ""}
+        </div>
+      `;
+    }).join("")}
+  ` : "";
+
   $("aliveBox").innerHTML = players.map(p => `
     <span class="badge ${p.alive ? "" : "dead"}">
       ${esc(p.name)}：${p.alive ? "生存" : "死亡"}
@@ -844,19 +1189,29 @@ function renderGame(){
 
   $("hostPanel").classList.toggle("hidden", gameMode !== "host");
 
-  $("hostPlayers").innerHTML = players.map(p => `
-    <div class="playerCard ${p.alive ? "" : "dead"}">
-      ${esc(p.name)}：${p.role} / ${p.alive ? "生存" : "死亡"}
-    </div>
-  `).join("");
+  if(gameMode === "host"){
+    $("hostPlayers").innerHTML = players.map(p => `
+      <div class="playerCard ${p.alive ? "" : "dead"}">
+        ${esc(p.name)}：${p.role} / ${p.alive ? "生存" : "死亡"}
+      </div>
+    `).join("");
 
-  $("executeTarget").innerHTML = alivePlayers().map(p => `
-    <option value="${p.id}">${esc(p.name)}</option>
-  `).join("");
+    $("executeTarget").innerHTML = alivePlayers().map(p => `
+      <option value="${p.id}">${esc(p.name)}</option>
+    `).join("");
 
-  $("manualTarget").innerHTML = players.map(p => `
-    <option value="${p.id}">${esc(p.name)} / ${p.alive ? "生存" : "死亡"} / ${p.role}</option>
-  `).join("");
+    $("manualTarget").innerHTML = players.map(p => `
+      <option value="${p.id}">${esc(p.name)} / ${p.alive ? "生存" : "死亡"} / ${p.role}</option>
+    `).join("");
+
+    const canHostExecute = phase === "day" && !winner && lastExecutedDay !== day;
+    $("executeTarget").disabled = !canHostExecute;
+    $("hostExecuteBtn").disabled = !canHostExecute;
+  }else{
+    $("hostPlayers").innerHTML = "";
+    $("executeTarget").innerHTML = "";
+    $("manualTarget").innerHTML = "";
+  }
 
   $("logBox").textContent = logs.join("\n");
 
@@ -864,6 +1219,19 @@ function renderGame(){
 
   if(winner){
     html = `<button class="green" onclick="resetPage()">ゲームモード選択画面に戻る</button>`;
+  }else if(phase === "tie"){
+    const tieCandidates = pendingTieCandidateIds
+      .map(id => players.find(p => p.id === id))
+      .filter(p => p && p.alive);
+    const candidateNames = tieCandidates.map(p => esc(p.name)).join("、");
+
+    html = `
+      <p class="note">同数だった候補：${candidateNames}</p>
+      ${tieCandidates.length >= 2
+        ? `<button onclick="startRevote()">同数だった候補で再投票する</button>`
+        : ""}
+      <button class="gray" onclick="skipExecutionAfterTie()">追放なしで夜へ進む</button>
+    `;
   }else if(gameMode === "host"){
     if(phase === "day"){
       html = `<button class="green" onclick="goNight()">夜アクションへ進む</button>`;
@@ -888,6 +1256,7 @@ function renderGame(){
   }
 
   $("mainAction").innerHTML = html;
+  saveGameState();
 }
 
 function toggleHostPlayers(){
@@ -895,35 +1264,41 @@ function toggleHostPlayers(){
 }
 
 function hostExecute(){
+  if(gameMode !== "host" || phase !== "day" || winner || lastExecutedDay === day){
+    return;
+  }
+
   const id = $("executeTarget").value;
   const p = players.find(x => x.id === id);
 
   if(!p || !p.alive) return;
 
-  p.alive = false;
   lastExecuted = {...p};
-  logs.push(day + "日目：" + p.name + " が追放された");
+  lastExecutedDay = day;
+  killPlayer(
+    p,
+    day + "日目：" + p.name + " が追放された",
+    day + "日目："
+  );
 
   winner = judge();
-  if(!winner) phase = "night";
+  phase = winner ? "result" : "night";
 
   renderGame();
 }
 
 function manualKill(){
   const p = players.find(x => x.id === $("manualTarget").value);
-  if(!p) return;
+  if(!p || !p.alive) return;
 
-  p.alive = false;
-  logs.push(p.name + " を死亡にした");
-
+  killPlayer(p, p.name + " を死亡にした");
   winner = judge();
   renderGame();
 }
 
 function manualRevive(){
   const p = players.find(x => x.id === $("manualTarget").value);
-  if(!p) return;
+  if(!p || p.alive) return;
 
   p.alive = true;
   logs.push(p.name + " を生存に戻した");
@@ -933,7 +1308,13 @@ function manualRevive(){
 }
 
 function goNight(){
-  if(winner) return;
+  if(winner || phase !== "day") return;
+
+  if(lastExecutedDay !== day){
+    lastExecuted = null;
+    lastExecutedDay = 0;
+    logs.push(day + "日目：追放なしで夜へ進んだ");
+  }
 
   phase = "night";
   renderGame();
@@ -968,6 +1349,10 @@ function nextDay(){
 
   day++;
   phase = "day";
+  lastExecuted = null;
+  lastExecutedDay = 0;
+  voteCandidateIds = null;
+  pendingTieCandidateIds = [];
   timerDayKey = "";
   dayTimerSeconds = 300;
   players.forEach(p => {
@@ -980,12 +1365,21 @@ function nextDay(){
 function skipVoteToNight(){
   if(gameMode !== "auto" || phase !== "day" || winner) return;
 
+  lastExecuted = null;
+  lastExecutedDay = 0;
+  voteCandidateIds = null;
+  pendingTieCandidateIds = [];
   logs.push(day + "日目：投票をスキップした");
   phase = "night";
   renderGame();
 }
 
 function startVotePass(){
+  if(phase === "day"){
+    voteCandidateIds = null;
+    pendingTieCandidateIds = [];
+  }
+
   phase = "vote";
   passType = "vote";
   passPlayers = alivePlayers();
@@ -995,6 +1389,34 @@ function startVotePass(){
 
   show("passScreen");
   renderPassIntro();
+}
+
+function startRevote(){
+  const candidates = pendingTieCandidateIds
+    .map(id => players.find(p => p.id === id))
+    .filter(p => p && p.alive);
+
+  if(phase !== "tie" || winner || candidates.length < 2){
+    return;
+  }
+
+  voteCandidateIds = candidates.map(p => p.id);
+  pendingTieCandidateIds = [];
+  logs.push(day + "日目：同数だった候補で再投票を開始した");
+  phase = "vote";
+  startVotePass();
+}
+
+function skipExecutionAfterTie(){
+  if(phase !== "tie" || winner) return;
+
+  lastExecuted = null;
+  lastExecutedDay = 0;
+  voteCandidateIds = null;
+  pendingTieCandidateIds = [];
+  logs.push(day + "日目：追放なしで夜へ進んだ");
+  phase = "night";
+  renderGame();
 }
 
 function startNightPass(){
@@ -1038,12 +1460,16 @@ function renderPassIntro(){
       <button onclick="renderPassAction()">夜アクションを開始</button>
     `;
   }else{
-    $("passGuide").textContent = "投票の本人確認です。本人に端末を渡してから開始してください。";
+    $("passGuide").textContent = voteCandidateIds
+      ? "再投票の本人確認です。本人に端末を渡してから開始してください。"
+      : "投票の本人確認です。本人に端末を渡してから開始してください。";
     $("passContent").innerHTML = `
       <p class="note">他の人に投票先を見られないようにしてください。</p>
-      <button onclick="renderPassAction()">投票を開始</button>
+      <button onclick="renderPassAction()">${voteCandidateIds ? "再投票を開始" : "投票を開始"}</button>
     `;
   }
+
+  saveGameState();
 }
 
 function selectChoice(id){
@@ -1083,10 +1509,22 @@ function renderPassAction(){
   $("passGuide").textContent = "操作が終わったら、次の人へ端末を渡してください。";
 
   if(passType === "vote"){
-    const choices = alivePlayers().filter(x => x.id !== p.id);
+    const choices = alivePlayers().filter(x =>
+      x.id !== p.id &&
+      (!voteCandidateIds || voteCandidateIds.includes(x.id))
+    );
+    const candidateNames = voteCandidateIds
+      ? voteCandidateIds
+          .map(id => players.find(x => x.id === id))
+          .filter(Boolean)
+          .map(x => esc(x.name))
+          .join("、")
+      : "";
 
     $("passContent").innerHTML = `
-      <p class="note">追放したい人を選んでください。</p>
+      <p class="note">${voteCandidateIds
+        ? `再投票です。同数だった候補（${candidateNames}）の中から追放したい人を選んでください。`
+        : "追放したい人を選んでください。"}</p>
       ${choiceButtons(choices, true)}
       <button class="red" onclick="submitVote()">投票する</button>
     `;
@@ -1098,38 +1536,46 @@ function renderPassAction(){
     ${nightActionHTML(p)}
   `;
 
-  if(isNoNightAbility(p.role) || (day === 1 && p.role !== "占い師")){
-    const delay = 3000 + Math.floor(Math.random() * 2001);
-    const btn = $("noActionBtn");
+  applyNightActionDelay();
+}
 
-    if(btn){
-      btn.disabled = true;
-      btn.textContent = "確認中...";
+function applyNightActionDelay(){
+  const btn = $("nightSubmitBtn");
+  if(!btn) return;
 
-      setTimeout(() => {
-        btn.disabled = false;
-        btn.textContent = "夜を終える";
-      }, delay);
+  const originalText = btn.textContent;
+  const delay = 3000 + Math.floor(Math.random() * 2001);
+  btn.disabled = true;
+  btn.textContent = "確認中...";
+
+  setTimeout(() => {
+    if(btn.isConnected){
+      btn.disabled = false;
+      btn.textContent = originalText;
     }
-  }
+  }, delay);
+}
+
+function hasNightAbility(role){
+  return role === "人狼" || role === "占い師" || role === "騎士" || role === "霊媒師" || role === "復讐者";
 }
 
 function isNoNightAbility(role){
-  return role === "市民" || role === "狂人" || role === "狂信者" || role === "恋人" || role === "パン屋" || role === "吸血鬼" || role === "妖狐";
+  return !hasNightAbility(role);
 }
 
 function canUseNightAbilityOnCurrentNight(p){
-  if(day !== 1) return true;
+  if(day !== 1 || !firstNightRestrictionEnabled) return true;
   return p.role === "占い師";
 }
 
 function nightActionHTML(p){
   const alive = alivePlayers();
 
-  if(!canUseNightAbilityOnCurrentNight(p)){
+  if(!canUseNightAbilityOnCurrentNight(p) && hasNightAbility(p.role)){
     return `
-      <p class="note">初夜のため、この役職は特殊能力を使えません。</p>
-      <button id="noActionBtn" onclick="submitNightAction()">夜を終える</button>
+      <p class="note">初夜の能力制限が有効なため、この役職は特殊能力を使えません。</p>
+      <button id="nightSubmitBtn" onclick="submitNightAction()">夜を終える</button>
     `;
   }
 
@@ -1139,7 +1585,7 @@ function nightActionHTML(p){
     return `
       <p class="note">襲撃対象を選んでください。</p>
       ${choiceButtons(choices, true)}
-      <button class="red" onclick="submitNightAction()">襲撃する</button>
+      <button id="nightSubmitBtn" class="red" onclick="submitNightAction()">襲撃する</button>
     `;
   }
 
@@ -1149,7 +1595,7 @@ function nightActionHTML(p){
     return `
       <p class="note">占う相手を選んでください。</p>
       ${choiceButtons(choices, false)}
-      <button class="green" onclick="submitNightAction()">占う</button>
+      <button id="nightSubmitBtn" class="green" onclick="submitNightAction()">占う</button>
     `;
   }
 
@@ -1159,7 +1605,7 @@ function nightActionHTML(p){
     return `
       <p class="note">守る相手を選んでください。自分は守れません。</p>
       ${choiceButtons(choices, false)}
-      <button class="green" onclick="submitNightAction()">守る</button>
+      <button id="nightSubmitBtn" class="green" onclick="submitNightAction()">守る</button>
     `;
   }
 
@@ -1169,7 +1615,7 @@ function nightActionHTML(p){
       return `
         <p class="note">すでに仇敵を選択済みです。</p>
         <div class="resultBox resultWolf">仇敵\n${esc(targetName || "不明")}</div>
-        <button onclick="submitNightAction()">夜を終える</button>
+        <button id="nightSubmitBtn" onclick="submitNightAction()">夜を終える</button>
       `;
     }
 
@@ -1178,15 +1624,15 @@ function nightActionHTML(p){
     return `
       <p class="note">仇敵にする相手を1人選んでください。この行動は一度だけです。</p>
       ${choiceButtons(choices, true)}
-      <button class="red" onclick="submitNightAction()">仇敵にする</button>
+      <button id="nightSubmitBtn" class="red" onclick="submitNightAction()">仇敵にする</button>
     `;
   }
 
   if(p.role === "霊媒師"){
-    return `<button class="green" onclick="submitNightAction()">霊媒結果を見る</button>`;
+    return `<button id="nightSubmitBtn" class="green" onclick="submitNightAction()">霊媒結果を見る</button>`;
   }
 
-  return `<button id="noActionBtn" onclick="submitNightAction()">夜を終える</button>`;
+  return `<button id="nightSubmitBtn" onclick="submitNightAction()">夜を終える</button>`;
 }
 
 function submitVote(){
@@ -1208,10 +1654,19 @@ function finishVotePass(){
   const counts = {};
 
   Object.values(tempVotes).forEach(id => {
-    counts[id] = (counts[id] || 0) + 1;
+    const target = players.find(p => p.id === id);
+    if(target && target.alive && (!voteCandidateIds || voteCandidateIds.includes(id))){
+      counts[id] = (counts[id] || 0) + 1;
+    }
   });
 
   if(Object.keys(counts).length === 0){
+    lastExecuted = null;
+    lastExecutedDay = 0;
+    voteCandidateIds = null;
+    pendingTieCandidateIds = [];
+    logs.push(day + "日目：投票が成立しなかったため、追放なしで夜へ進んだ");
+    phase = "night";
     show("game");
     renderGame();
     return;
@@ -1219,15 +1674,38 @@ function finishVotePass(){
 
   const max = Math.max(...Object.values(counts));
   const tied = Object.keys(counts).filter(id => counts[id] === max);
-  const executedId = tied[Math.floor(Math.random() * tied.length)];
-  const p = players.find(x => x.id === executedId);
 
-  if(p){
-    p.alive = false;
-    lastExecuted = {...p};
-    logs.push(day + "日目：" + p.name + " が追放された");
+  if(tied.length >= 2){
+    const tiedNames = tied
+      .map(id => players.find(p => p.id === id)?.name)
+      .filter(Boolean)
+      .join("、");
+
+    lastExecuted = null;
+    lastExecutedDay = 0;
+    voteCandidateIds = null;
+    pendingTieCandidateIds = tied;
+    logs.push(day + "日目：投票が同数だった（" + tiedNames + "／各" + max + "票）");
+    phase = "tie";
+    show("game");
+    renderGame();
+    return;
   }
 
+  const p = players.find(x => x.id === tied[0]);
+
+  if(p){
+    lastExecuted = {...p};
+    lastExecutedDay = day;
+    killPlayer(
+      p,
+      day + "日目：" + p.name + " が追放された（" + max + "票）",
+      day + "日目："
+    );
+  }
+
+  voteCandidateIds = null;
+  pendingTieCandidateIds = [];
   winner = judge();
   phase = winner ? "result" : "night";
 
@@ -1268,6 +1746,7 @@ function submitNightAction(){
       <div class="resultBox ${isWolf ? "resultWolf" : "resultVillage"}">占い結果\n${esc(result)}</div>
       <button class="green" onclick="finishCurrentNightPlayer()">結果を隠して次の人へ</button>
     `;
+    saveGameState();
     return;
   }
 
@@ -1283,6 +1762,7 @@ function submitNightAction(){
         <div class="resultBox resultWolf">復讐者の行動\n${esc(p.result)}</div>
         <button class="green" onclick="finishCurrentNightPlayer()">結果を隠して次の人へ</button>
       `;
+      saveGameState();
       return;
     }
 
@@ -1292,10 +1772,13 @@ function submitNightAction(){
   }
 
   if(p.role === "霊媒師"){
-    const isWolf = lastExecuted && lastExecuted.role === "人狼";
-    const result = lastExecuted
-      ? `${lastExecuted.name} は ${isWolf ? "人狼" : "人狼ではない"}。`
-      : "まだ霊媒結果はありません。";
+    const executedToday = lastExecuted && lastExecutedDay === day
+      ? lastExecuted
+      : null;
+    const isWolf = executedToday && executedToday.role === "人狼";
+    const result = executedToday
+      ? `${executedToday.name} は ${isWolf ? "人狼" : "人狼ではない"}。`
+      : "今日は追放された人がいないため、霊媒結果はありません。";
 
     p.result = result;
     tempActions[p.id] = "done";
@@ -1304,6 +1787,7 @@ function submitNightAction(){
       <div class="resultBox ${isWolf ? "resultWolf" : "resultVillage"}">霊媒結果\n${esc(result)}</div>
       <button class="green" onclick="finishCurrentNightPlayer()">結果を隠して次の人へ</button>
     `;
+    saveGameState();
     return;
   }
 
@@ -1319,12 +1803,17 @@ function finishCurrentNightPlayer(){
 }
 
 function finishNightPass(){
+  const aliveAtNightStart = alivePlayers();
   let killId = "";
   const wolfVotes = {};
 
-  alivePlayers().forEach(p => {
-    if(p.role === "人狼" && tempActions[p.id]){
-      wolfVotes[tempActions[p.id]] = (wolfVotes[tempActions[p.id]] || 0) + 1;
+  aliveAtNightStart.forEach(p => {
+    if(p.role !== "人狼") return;
+
+    const targetId = tempActions[p.id];
+    const target = players.find(x => x.id === targetId);
+    if(target && target.alive && target.role !== "人狼"){
+      wolfVotes[targetId] = (wolfVotes[targetId] || 0) + 1;
     }
   });
 
@@ -1334,24 +1823,52 @@ function finishNightPass(){
     killId = tied[Math.floor(Math.random() * tied.length)];
   }
 
-  const knight = alivePlayers().find(p => p.role === "騎士");
-  const guardId = knight ? tempActions[knight.id] : "";
+  const guardIds = new Set(
+    aliveAtNightStart
+      .filter(p => p.role === "騎士")
+      .map(p => tempActions[p.id])
+      .filter(id => players.some(x => x.id === id && x.alive))
+  );
 
-  if(killId && killId !== guardId){
+  const cursedFoxIds = [...new Set(
+    aliveAtNightStart
+      .filter(p => p.role === "占い師")
+      .map(p => tempActions[p.id])
+      .filter(id => {
+        const target = players.find(x => x.id === id);
+        return target && target.alive && target.role === "妖狐";
+      })
+  )];
+
+  if(killId){
     const killed = players.find(x => x.id === killId);
 
-    if(killed){
-      if(killed.role === "妖狐"){
-        logs.push(day + "日目夜：襲撃は失敗した");
-      }else{
-        killed.alive = false;
-        lastKilled = {...killed};
-        logs.push(day + "日目夜：" + killed.name + " が襲撃された");
-      }
+    if(killed && killed.alive && !guardIds.has(killId) && killed.role !== "妖狐"){
+      lastKilled = {...killed};
+      killPlayer(
+        killed,
+        day + "日目夜：" + killed.name + " が襲撃された",
+        day + "日目夜："
+      );
+    }else{
+      logs.push(day + "日目夜：襲撃は失敗した");
     }
+  }else if(day === 1 && firstNightRestrictionEnabled){
+    logs.push(day + "日目夜：初夜の能力制限のため、襲撃はなかった");
   }else{
-    logs.push(day + "日目夜：襲撃は失敗した");
+    logs.push(day + "日目夜：襲撃はなかった");
   }
+
+  cursedFoxIds.forEach(id => {
+    const fox = players.find(x => x.id === id);
+    if(fox && fox.alive){
+      killPlayer(
+        fox,
+        day + "日目夜：" + fox.name + " が死亡した",
+        day + "日目夜："
+      );
+    }
+  });
 
   winner = judge();
   phase = "result";
@@ -1362,6 +1879,7 @@ function finishNightPass(){
   renderGame();
 }
 
+window.addEventListener("beforeunload", saveGameState);
 show("home");
 </script>
 </body>
