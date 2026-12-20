@@ -204,6 +204,16 @@ hr{border:0;border-top:1px solid #374151;margin:14px 0}
   font-size:13px;
   border-radius:8px;
 }
+.collapseToggle{
+  background:none;
+  border:none;
+  text-align:left;
+  padding:0;
+  margin:0;
+  font-size:19px;
+  border-radius:0;
+}
+.collapseToggle span{float:right}
 .connOk{color:#4ade80}
 .connNg{color:#fca5a5}
 .errorBox{
@@ -384,6 +394,19 @@ hr{border:0;border-top:1px solid #374151;margin:14px 0}
   <button class="gray" onclick="show('home')">戻る</button>
 </section>
 
+<section id="onlineJoinOnly" class="hidden">
+  <div class="card">
+    <h2>部屋に参加する</h2>
+    <label>参加コード</label>
+    <input id="olJoinOnlyCode" readonly>
+    <label>あなたの名前</label>
+    <input id="olJoinOnlyName" placeholder="名前" maxlength="20"
+      onkeydown="if(event.key==='Enter') joinOnlineRoomFromLink()">
+    <div id="olJoinOnlyError" class="errorBox hidden"></div>
+    <button id="olJoinOnlyBtn" onclick="joinOnlineRoomFromLink()">参加する</button>
+  </div>
+</section>
+
 <section id="onlineRoom" class="hidden">
   <div class="card">
     <h2>オンライン部屋</h2>
@@ -476,7 +499,7 @@ let breadGoneLogged = false;
 
 function show(id){
   currentScreen = id;
-  ["home","localType","setup","reveal","game","passScreen","onlineEntry","onlineRoom"].forEach(x => {
+  ["home","localType","setup","reveal","game","passScreen","onlineEntry","onlineJoinOnly","onlineRoom"].forEach(x => {
     $(x).classList.add("hidden");
   });
   $(id).classList.remove("hidden");
@@ -2009,6 +2032,8 @@ let olView = null;
 let olSelected = "";
 let olSelectionKey = "";
 let olRoleHidden = false;
+let olRolesOpen = false;
+let olRolesCode = "";
 let olReconnectTimer = null;
 let olReconnectDelay = 1000;
 let olIntentionalClose = false;
@@ -2100,19 +2125,44 @@ async function joinOnlineRoom(){
     return;
   }
   try{
-    const res = await fetch(ONLINE_WORKER_URL + "/api/rooms/" + code + "/join", {
-      method:"POST",
-      headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({name})
-    });
-    const data = await res.json();
-    if(!res.ok) throw new Error(data.error || "参加できませんでした。");
-    olSession = {code:data.code, token:data.token};
-    olSaveSession();
-    olConnect();
+    await olJoinRoom(code, name);
   }catch(e){
     alert("参加できませんでした。\n" + e.message);
   }
+}
+
+async function joinOnlineRoomFromLink(){
+  const code = $("olJoinOnlyCode").value.trim();
+  const name = $("olJoinOnlyName").value.trim();
+  const errorBox = $("olJoinOnlyError");
+  const btn = $("olJoinOnlyBtn");
+  errorBox.classList.add("hidden");
+  if(!name){
+    errorBox.textContent = "名前を入力してください。";
+    errorBox.classList.remove("hidden");
+    return;
+  }
+  btn.disabled = true;
+  try{
+    await olJoinRoom(code, name);
+  }catch(e){
+    errorBox.textContent = "参加できませんでした。" + e.message;
+    errorBox.classList.remove("hidden");
+    btn.disabled = false;
+  }
+}
+
+async function olJoinRoom(code, name){
+  const res = await fetch(ONLINE_WORKER_URL + "/api/rooms/" + code + "/join", {
+    method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({name})
+  });
+  const data = await res.json();
+  if(!res.ok) throw new Error(data.error || "参加できませんでした。");
+  olSession = {code:data.code, token:data.token};
+  olSaveSession();
+  olConnect();
 }
 
 function resumeOnlineRoom(){
@@ -2306,21 +2356,34 @@ function olLobbyHTML(view){
     </div>
   `).join("");
 
+  // 部屋が変わったら役職人数は折りたたみに戻す（同じ部屋の再描画では開閉状態を保つ）
+  if(olSession && olRolesCode !== olSession.code){
+    olRolesCode = olSession.code;
+    olRolesOpen = false;
+  }
+
+  const rolesBody = `
+      <div class="roleTotal ${total === view.players.length ? "ok" : "ng"}">
+        役職合計：${total} / ${view.players.length}人
+      </div>
+      <div class="grid">${roleInputs}</div>`;
+
   return `
     <div class="card">
       <h3>参加者（${view.players.length}人）</h3>
       ${playerRows || `<p class="note">まだ参加者がいません。参加コードを共有してください。</p>`}
       ${view.hostPlays ? "" : `<p class="note">ホストは進行専用です。</p>`}
     </div>
+    ${isHost ? `
     <div class="card">
       <h3>ルール設定</h3>
       <label>初夜の能力制限</label>
-      <select id="olFirstNight" ${isHost ? "" : "disabled"} onchange="olUpdateSettings()">
+      <select id="olFirstNight" onchange="olUpdateSettings()">
         <option value="disabled" ${view.settings.firstNightRestriction ? "" : "selected"}>無効（初夜から全役職が能力を使える）</option>
         <option value="enabled" ${view.settings.firstNightRestriction ? "selected" : ""}>有効（初夜は占い師以外、能力を使えない）</option>
       </select>
       <label>昼の議論時間</label>
-      <select id="olDiscussion" ${isHost ? "" : "disabled"} onchange="olUpdateSettings()">
+      <select id="olDiscussion" onchange="olUpdateSettings()">
         ${[60,120,180,300,420,600].map(sec => `
           <option value="${sec}" ${view.settings.discussionSeconds === sec ? "selected" : ""}>${sec/60}分</option>
         `).join("")}
@@ -2328,16 +2391,17 @@ function olLobbyHTML(view){
     </div>
     <div class="card">
       <h3>役職人数</h3>
-      <div class="roleTotal ${total === view.players.length ? "ok" : "ng"}">
-        役職合計：${total} / ${view.players.length}人
-      </div>
-      <div class="grid">${roleInputs}</div>
-      ${isHost ? `
+      ${rolesBody}
         <button class="green" onclick="olSend({type:'updateSettings',autoRoles:true})">おすすめ配役にする（人数に自動追従）</button>
         ${view.startError ? `<p class="note">${esc(view.startError)}</p>` : ""}
         <button onclick="olSend({type:'start'})" ${view.startError ? "disabled" : ""}>ゲーム開始</button>
-      ` : `<p class="note">ホストが設定して開始するのを待っています。</p>`}
-    </div>`;
+    </div>` : `
+    <div class="card">
+      <button type="button" class="collapseToggle" aria-expanded="${olRolesOpen}"
+        onclick="olRolesOpen=!olRolesOpen; renderOnlineRoom()">役職人数<span>${olRolesOpen ? "▼" : "▶"}</span></button>
+      <div id="olRolesBody" class="${olRolesOpen ? "" : "hidden"}">${rolesBody}</div>
+      <p class="note">ホストが設定して開始するのを待っています。</p>
+    </div>`}`;
 }
 
 function olUpdateSettings(){
@@ -2575,8 +2639,8 @@ function initOnline(){
       olConnect();
       return;
     }
-    $("olJoinCode").value = roomCode;
-    show("onlineEntry");
+    $("olJoinOnlyCode").value = roomCode;
+    show("onlineJoinOnly");
     return;
   }
   show("home");
