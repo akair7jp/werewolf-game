@@ -173,6 +173,27 @@ hr{border:0;border-top:1px solid #374151;margin:14px 0}
 }
 .roleTotal.ok{color:#4ade80}
 .roleTotal.ng{color:#fca5a5}
+
+.roomCode{
+  font-size:44px;
+  font-weight:900;
+  letter-spacing:8px;
+  text-align:center;
+  background:#020617;
+  border:2px solid #60a5fa;
+  border-radius:18px;
+  padding:14px;
+  margin:12px 0;
+}
+.connOk{color:#4ade80}
+.connNg{color:#fca5a5}
+.errorBox{
+  background:#450a0a;
+  border:1px solid #ef4444;
+  border-radius:12px;
+  padding:12px;
+  margin:12px 0;
+}
 </style>
 </head>
 
@@ -187,6 +208,8 @@ hr{border:0;border-top:1px solid #374151;margin:14px 0}
 <section id="home" class="card">
   <h2>ゲームを開始するには下のボタンを押してください ↓</h2>
   <button onclick="show('localType')">ゲーム開始（設定）</button>
+  <button class="green" onclick="show('onlineEntry')">オンラインで遊ぶ（1人1デバイス）</button>
+  <button id="resumeOnlineBtn" class="orange hidden" onclick="resumeOnlineRoom()">オンライン部屋に再接続</button>
   <button id="resumeGameBtn" class="green hidden" onclick="resumeSavedGame()">保存されたゲームを再開</button>
   <button id="deleteSavedGameBtn" class="gray hidden" onclick="deleteSavedGame()">保存された進行を削除</button>
 </section>
@@ -249,7 +272,6 @@ hr{border:0;border-top:1px solid #374151;margin:14px 0}
     <div id="revealBox" class="roleBox hidden"></div>
     <button id="revealBtn" onclick="showRole()">役職を見る</button>
     <button id="revealNextBtn" class="hidden" onclick="nextReveal()">隠して次の人へ</button>
-    <button class="gray" onclick="quitGame()">ゲームを中断して設定に戻る</button>
   </div>
 </section>
 
@@ -309,8 +331,51 @@ hr{border:0;border-top:1px solid #374151;margin:14px 0}
     <h2 id="passTitle"></h2>
     <p id="passGuide" class="note"></p>
     <div id="passContent"></div>
-    <button class="gray" onclick="quitGame()">ゲームを中断して設定に戻る</button>
   </div>
+</section>
+
+
+<section id="onlineEntry" class="hidden">
+  <div class="card">
+    <h2>オンラインで遊ぶ（1人1デバイス）</h2>
+    <p class="note">ホストが部屋を作り、参加コードかリンクを共有してください。各プレイヤーは自分の端末で役職確認・投票・夜アクションを行います。</p>
+  </div>
+
+  <div class="card">
+    <h3>部屋を作る（ホスト）</h3>
+    <label>あなたの名前</label>
+    <input id="olHostName" placeholder="名前" maxlength="20">
+    <label>ホストの参加方法</label>
+    <select id="olHostPlays">
+      <option value="play" selected>プレイヤーとしても参加する</option>
+      <option value="spectate">進行専用（参加しない）</option>
+    </select>
+    <button class="green" onclick="createOnlineRoom()">部屋を作る</button>
+  </div>
+
+  <div class="card">
+    <h3>部屋に参加する</h3>
+    <label>参加コード（6桁）</label>
+    <input id="olJoinCode" placeholder="123456" inputmode="numeric" maxlength="6">
+    <label>あなたの名前</label>
+    <input id="olJoinName" placeholder="名前" maxlength="20">
+    <button onclick="joinOnlineRoom()">参加する</button>
+  </div>
+
+  <button class="gray" onclick="show('home')">戻る</button>
+</section>
+
+<section id="onlineRoom" class="hidden">
+  <div class="card">
+    <h2>オンライン部屋</h2>
+    <div class="note" style="text-align:center">参加コード</div>
+    <div id="olRoomCode" class="roomCode">------</div>
+    <p class="note" id="olJoinLinkText" style="word-break:break-all"></p>
+    <button class="gray" onclick="copyOnlineJoinLink()">参加リンクをコピー</button>
+    <p id="olConnStatus" class="note connNg">接続中...</p>
+    <div id="olErrorBox" class="errorBox hidden"></div>
+  </div>
+  <div id="olRoomContent"></div>
 </section>
 
 </main>
@@ -388,7 +453,7 @@ let breadGoneLogged = false;
 
 function show(id){
   currentScreen = id;
-  ["home","localType","setup","reveal","game","passScreen"].forEach(x => {
+  ["home","localType","setup","reveal","game","passScreen","onlineEntry","onlineRoom"].forEach(x => {
     $(x).classList.add("hidden");
   });
   $(id).classList.remove("hidden");
@@ -399,6 +464,7 @@ function show(id){
 
   if(id === "home"){
     updateSavedGameButtons();
+    updateOnlineResumeButton();
   }
 }
 
@@ -1879,8 +1945,590 @@ function finishNightPass(){
   renderGame();
 }
 
+
+// ===== オンライン部屋（1人1デバイス） =====
+const ONLINE_WORKER_URL = "https://werewolf-game.akair7jp.workers.dev";
+const ONLINE_PAGE_URL = "https://akair7jp.github.io/werewolf-game/";
+const ONLINE_SESSION_KEY = "werewolf_online_session_v1";
+
+let olWs = null;
+let olSession = null;      // {code, token}
+let olView = null;
+let olSelected = "";
+let olSelectionKey = "";
+let olRoleHidden = false;
+let olReconnectTimer = null;
+let olReconnectDelay = 1000;
+let olIntentionalClose = false;
+let olPingTimer = null;
+let olTimerInterval = null;
+let olServerOffset = 0;
+
+function olLoadSession(){
+  try{
+    const raw = localStorage.getItem(ONLINE_SESSION_KEY);
+    return raw ? JSON.parse(raw) : null;
+  }catch(e){ return null; }
+}
+
+function olSaveSession(){
+  try{
+    if(olSession) localStorage.setItem(ONLINE_SESSION_KEY, JSON.stringify(olSession));
+    else localStorage.removeItem(ONLINE_SESSION_KEY);
+  }catch(e){ /* 保存できなくても続行 */ }
+  updateOnlineResumeButton();
+}
+
+function updateOnlineResumeButton(){
+  const btn = $("resumeOnlineBtn");
+  if(!btn) return;
+  const session = olLoadSession();
+  btn.classList.toggle("hidden", !session);
+  if(session) btn.textContent = "オンライン部屋（" + session.code + "）に再接続";
+}
+
+function olJoinLink(code){
+  const base = location.protocol.startsWith("http")
+    ? location.origin + location.pathname
+    : ONLINE_PAGE_URL;
+  return base + "?room=" + code;
+}
+
+async function copyOnlineJoinLink(){
+  if(!olSession) return;
+  const link = olJoinLink(olSession.code);
+  try{
+    await navigator.clipboard.writeText(link);
+    alert("参加リンクをコピーしました。\n" + link);
+  }catch(e){
+    prompt("参加リンクをコピーしてください", link);
+  }
+}
+
+function olShowError(message){
+  const box = $("olErrorBox");
+  if(!box) return;
+  box.textContent = message;
+  box.classList.remove("hidden");
+  setTimeout(() => box.classList.add("hidden"), 6000);
+}
+
+async function createOnlineRoom(){
+  const hostPlays = $("olHostPlays").value === "play";
+  const hostName = $("olHostName").value.trim();
+  if(hostPlays && !hostName){
+    alert("名前を入力してください。");
+    return;
+  }
+  try{
+    const res = await fetch(ONLINE_WORKER_URL + "/api/rooms", {
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({hostName, hostPlays})
+    });
+    const data = await res.json();
+    if(!res.ok) throw new Error(data.error || "部屋を作成できませんでした。");
+    olSession = {code:data.code, token:data.token};
+    olSaveSession();
+    olConnect();
+  }catch(e){
+    alert("部屋を作成できませんでした。\n" + e.message);
+  }
+}
+
+async function joinOnlineRoom(){
+  const code = $("olJoinCode").value.trim();
+  const name = $("olJoinName").value.trim();
+  if(!/^\d{6}$/.test(code)){
+    alert("参加コードは6桁の数字です。");
+    return;
+  }
+  if(!name){
+    alert("名前を入力してください。");
+    return;
+  }
+  try{
+    const res = await fetch(ONLINE_WORKER_URL + "/api/rooms/" + code + "/join", {
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({name})
+    });
+    const data = await res.json();
+    if(!res.ok) throw new Error(data.error || "参加できませんでした。");
+    olSession = {code:data.code, token:data.token};
+    olSaveSession();
+    olConnect();
+  }catch(e){
+    alert("参加できませんでした。\n" + e.message);
+  }
+}
+
+function resumeOnlineRoom(){
+  const session = olLoadSession();
+  if(!session){
+    updateOnlineResumeButton();
+    return;
+  }
+  olSession = session;
+  olConnect();
+}
+
+function olConnect(){
+  if(!olSession) return;
+  olIntentionalClose = false;
+  show("onlineRoom");
+  $("olRoomCode").textContent = olSession.code;
+  $("olJoinLinkText").textContent = "参加リンク：" + olJoinLink(olSession.code);
+  olSetConnStatus(false, "接続中...");
+
+  if(olWs){
+    try{ olWs.close(); }catch(e){ /* ignore */ }
+    olWs = null;
+  }
+  clearTimeout(olReconnectTimer);
+
+  const wsUrl = ONLINE_WORKER_URL.replace(/^http/, "ws") + "/api/rooms/" + olSession.code + "/ws";
+  const ws = new WebSocket(wsUrl);
+  olWs = ws;
+
+  ws.onopen = () => {
+    olReconnectDelay = 1000;
+    ws.send(JSON.stringify({type:"auth", token:olSession.token}));
+    clearInterval(olPingTimer);
+    olPingTimer = setInterval(() => {
+      if(ws.readyState === WebSocket.OPEN) ws.send("ping");
+    }, 30000);
+  };
+
+  ws.onmessage = event => {
+    let msg;
+    try{ msg = JSON.parse(event.data); }catch(e){ return; }
+    if(msg.type === "state"){
+      olView = msg.view;
+      olServerOffset = (msg.view.serverNow || Date.now()) - Date.now();
+      olSetConnStatus(true, "接続中（自動で最新状態に同期されます）");
+      renderOnlineRoom();
+    }else if(msg.type === "error"){
+      olShowError(msg.error || "エラーが発生しました。");
+      if(msg.fatal){
+        olIntentionalClose = true;
+        olSession = null;
+        olSaveSession();
+        alert(msg.error);
+        show("onlineEntry");
+      }
+    }else if(msg.type === "kicked"){
+      olIntentionalClose = true;
+      olSession = null;
+      olSaveSession();
+      alert("ホストにより部屋から退出させられました。");
+      show("home");
+    }else if(msg.type === "closed"){
+      olIntentionalClose = true;
+      olSession = null;
+      olSaveSession();
+      alert("ホストが部屋を閉じました。");
+      show("home");
+    }else if(msg.type === "left"){
+      olIntentionalClose = true;
+      olSession = null;
+      olSaveSession();
+      show("home");
+    }
+  };
+
+  ws.onclose = () => {
+    clearInterval(olPingTimer);
+    if(olIntentionalClose || !olSession) return;
+    olSetConnStatus(false, "切断されました。再接続しています...");
+    olReconnectTimer = setTimeout(olConnect, olReconnectDelay);
+    olReconnectDelay = Math.min(10000, olReconnectDelay * 2);
+  };
+
+  ws.onerror = () => {
+    try{ ws.close(); }catch(e){ /* ignore */ }
+  };
+}
+
+function olSetConnStatus(ok, text){
+  const el = $("olConnStatus");
+  if(!el) return;
+  el.textContent = text;
+  el.className = "note " + (ok ? "connOk" : "connNg");
+}
+
+function olSend(msg){
+  if(olWs && olWs.readyState === WebSocket.OPEN){
+    olWs.send(JSON.stringify(msg));
+  }else{
+    olShowError("接続が切れています。再接続をお待ちください。");
+  }
+}
+
+function olLeaveRoom(){
+  if(!olView) return;
+  if(olView.isHost){
+    if(!confirm("部屋を閉じますか？\n全員が退出させられ、進行は消えます。")) return;
+    olSend({type:"closeRoom"});
+    return;
+  }
+  if(olView.phase === "lobby"){
+    if(!confirm("部屋から退出しますか？")) return;
+    olSend({type:"leave"});
+    return;
+  }
+  if(!confirm("この端末の接続情報を消してホームに戻りますか？\nゲーム内の席は残りますが、この端末からは戻れなくなります。")) return;
+  olIntentionalClose = true;
+  if(olWs) olWs.close();
+  olSession = null;
+  olSaveSession();
+  show("home");
+}
+
+function olSelect(id){
+  olSelected = id;
+  document.querySelectorAll("#olRoomContent .choiceBtn").forEach(btn => {
+    btn.classList.toggle("selected", btn.dataset.id === id);
+  });
+}
+
+function olChoiceButtons(players, red=false){
+  if(!players.length) return `<p class="note">選べる対象がいません。</p>`;
+  return players.map(p => `
+    <button type="button" class="choiceBtn ${red ? "redChoice" : ""} ${olSelected === p.id ? "selected" : ""}"
+      data-id="${p.id}" onclick="olSelect('${p.id}')">${esc(p.name)}</button>
+  `).join("");
+}
+
+function olPlayersHTML(view){
+  return view.players.map(p => `
+    <span class="badge ${p.alive ? "" : "dead"}">
+      ${p.connected ? "●" : "○"} ${esc(p.name)}${p.isHostPlayer ? "（ホスト）" : ""}：${p.alive ? "生存" : "死亡"}
+    </span>
+  `).join("");
+}
+
+function olMyRoleHTML(view){
+  const me = view.me;
+  if(!me || !me.role) return "";
+  if(olRoleHidden){
+    return `
+      <div class="card">
+        <h3>あなたの役職</h3>
+        <button class="gray" onclick="olRoleHidden=false; renderOnlineRoom()">役職を表示する</button>
+      </div>`;
+  }
+  let text = me.role + "\n" + (DESC[me.role] || "");
+  if(me.wolfNames && me.wolfNames.length) text += "\n\n人狼：" + me.wolfNames.join("、");
+  if(me.loverName) text += "\n\n恋人：" + me.loverName;
+  if(me.role === "復讐者") text += "\n\n仇敵：" + (me.revengeTargetName || "未選択");
+  return `
+    <div class="card">
+      <h3>あなたの役職（${esc(me.name)}）</h3>
+      <div class="roleBox ${roleClassFor(me.role)}">${esc(text)}</div>
+      ${me.result ? `<div class="resultBox resultVillage">結果\n${esc(me.result)}</div>` : ""}
+      <button class="gray" onclick="olRoleHidden=true; renderOnlineRoom()">役職を隠す</button>
+    </div>`;
+}
+
+function olLobbyHTML(view){
+  const isHost = view.isHost;
+  const total = ROLES.reduce((sum, role) => sum + (view.settings.roles[role] || 0), 0);
+  const roleInputs = ROLES.map(role => `
+    <div>
+      <label>${role}</label>
+      <input class="olRoleCount" data-role="${role}" type="number" min="0" max="15" step="1"
+        value="${view.settings.roles[role] || 0}" ${isHost ? "" : "disabled"}
+        onchange="olUpdateSettings()">
+    </div>
+  `).join("");
+
+  const playerRows = view.players.map(p => `
+    <div class="playerCard">
+      ${p.connected ? "●" : "○"} ${esc(p.name)}${p.isHostPlayer ? "（ホスト）" : ""}
+      ${isHost && !p.isHostPlayer
+        ? `<button class="red" onclick="olSend({type:'kick',playerId:'${p.id}'})">退出させる</button>`
+        : ""}
+    </div>
+  `).join("");
+
+  return `
+    <div class="card">
+      <h3>参加者（${view.players.length}人）</h3>
+      ${playerRows || `<p class="note">まだ参加者がいません。参加コードを共有してください。</p>`}
+      ${view.hostPlays ? "" : `<p class="note">ホストは進行専用です。</p>`}
+    </div>
+    <div class="card">
+      <h3>ルール設定</h3>
+      <label>初夜の能力制限</label>
+      <select id="olFirstNight" ${isHost ? "" : "disabled"} onchange="olUpdateSettings()">
+        <option value="disabled" ${view.settings.firstNightRestriction ? "" : "selected"}>無効（初夜から全役職が能力を使える）</option>
+        <option value="enabled" ${view.settings.firstNightRestriction ? "selected" : ""}>有効（初夜は占い師以外、能力を使えない）</option>
+      </select>
+      <label>昼の議論時間</label>
+      <select id="olDiscussion" ${isHost ? "" : "disabled"} onchange="olUpdateSettings()">
+        ${[60,120,180,300,420,600].map(sec => `
+          <option value="${sec}" ${view.settings.discussionSeconds === sec ? "selected" : ""}>${sec/60}分</option>
+        `).join("")}
+      </select>
+    </div>
+    <div class="card">
+      <h3>役職人数</h3>
+      <div class="roleTotal ${total === view.players.length ? "ok" : "ng"}">
+        役職合計：${total} / ${view.players.length}人
+      </div>
+      <div class="grid">${roleInputs}</div>
+      ${isHost ? `
+        <button class="green" onclick="olSend({type:'updateSettings',autoRoles:true})">おすすめ配役にする（人数に自動追従）</button>
+        ${view.startError ? `<p class="note">${esc(view.startError)}</p>` : ""}
+        <button onclick="olSend({type:'start'})" ${view.startError ? "disabled" : ""}>ゲーム開始</button>
+      ` : `<p class="note">ホストが設定して開始するのを待っています。</p>`}
+    </div>`;
+}
+
+function olUpdateSettings(){
+  const roles = {};
+  document.querySelectorAll(".olRoleCount").forEach(input => {
+    roles[input.dataset.role] = Math.max(0, Math.min(15, normalizeCount(input.value)));
+  });
+  olSend({
+    type:"updateSettings",
+    roles,
+    firstNightRestriction: $("olFirstNight").value === "enabled",
+    discussionSeconds: normalizeCount($("olDiscussion").value, 300)
+  });
+}
+
+function olGameHTML(view){
+  const me = view.me;
+  const alive = view.players.filter(p => p.alive);
+  const phaseLabel = {
+    day:"昼（議論）", vote:"投票", tie:"投票同数", night:"夜", result:"朝", ended:"ゲーム終了"
+  }[view.phase] || view.phase;
+  const displayDay = view.phase === "result" ? view.day + 1 : view.day;
+
+  let action = "";
+
+  if(view.phase === "ended"){
+    action = `
+      <div class="roleBox">${esc(view.winner)}</div>
+      <h3>全員の役職</h3>
+      ${(view.finalRoles || []).map(p => {
+        const extra = [
+          p.loverName ? "恋人：" + esc(p.loverName) : "",
+          p.revengeTargetName ? "仇敵：" + esc(p.revengeTargetName) : ""
+        ].filter(Boolean).join(" / ");
+        return `<div class="playerCard ${p.alive ? "" : "dead"}">
+          ${esc(p.name)}：${esc(p.role)} / ${p.alive ? "生存" : "死亡"}${extra ? " / " + extra : ""}
+        </div>`;
+      }).join("")}
+      ${view.isHost ? `<button class="green" onclick="olSend({type:'restart'})">同じメンバーでもう一度（ロビーに戻る）</button>` : ""}
+    `;
+  }else if(view.phase === "day"){
+    action = `
+      <div class="timerBox">
+        <div class="note">昼の議論タイマー</div>
+        <div id="olTimerText" class="timerText">--:--</div>
+      </div>
+      <p class="note">議論してください。${view.isHost ? "終わったら投票を開始してください。" : "ホストが投票を開始するのを待っています。"}</p>
+      ${view.isHost ? `
+        <button onclick="olSend({type:'startVote'})">投票を開始する</button>
+        <button class="gray" onclick="if(confirm('投票をスキップして夜へ進みますか？')) olSend({type:'skipVote'})">投票をスキップして夜へ</button>
+      ` : ""}
+    `;
+  }else if(view.phase === "vote"){
+    const candidates = alive.filter(p =>
+      (!me || p.id !== me.id) &&
+      (!view.voteCandidates || view.voteCandidates.includes(p.id))
+    );
+    const progress = view.voteProgress
+      ? `<p class="note">投票済み：${view.voteProgress.submitted} / ${view.voteProgress.total}人</p>` : "";
+    if(me && me.alive){
+      action = `
+        <p class="note">${view.voteCandidates ? "再投票です。同数だった候補の中から選んでください。" : "追放したい人を選んでください。"}</p>
+        ${olChoiceButtons(candidates, true)}
+        <button class="red" onclick="olSubmitVote()">${me.myVote ? "投票を変更する" : "投票する"}</button>
+        ${me.myVote ? `<p class="note">投票済みです。全員の投票が終わるまで変更できます。</p>` : ""}
+        ${progress}
+      `;
+    }else{
+      action = `<p class="note">投票中です。${progress}</p>`;
+    }
+    if(view.isHost){
+      action += `<button class="orange" onclick="if(confirm('未投票の人を無効として集計しますか？')) olSend({type:'forceVote'})">強制集計する（ホスト）</button>`;
+    }
+  }else if(view.phase === "tie"){
+    const names = view.tieCandidates
+      .map(id => view.players.find(p => p.id === id)?.name)
+      .filter(Boolean).join("、");
+    action = `
+      <p class="note">投票が同数でした。同数だった候補：${esc(names)}</p>
+      ${view.isHost ? `
+        <button onclick="olSend({type:'tieChoice',choice:'revote'})">同数だった候補で再投票する</button>
+        <button class="gray" onclick="olSend({type:'tieChoice',choice:'skip'})">追放なしで夜へ進む</button>
+      ` : `<p class="note">ホストが再投票か追放なしかを選ぶのを待っています。</p>`}
+    `;
+  }else if(view.phase === "night"){
+    const progress = view.nightProgress
+      ? `<p class="note">提出済み：${view.nightProgress.submitted} / ${view.nightProgress.total}人</p>` : "";
+    if(me && me.alive && !me.nightSubmitted){
+      action = olNightActionHTML(view, alive) + progress;
+    }else if(me && me.alive && me.nightSubmitted){
+      action = `<p class="note">提出済みです。全員の提出を待っています。</p>${progress}`;
+    }else{
+      action = `<p class="note">夜の行動中です。</p>${progress}`;
+    }
+    if(view.isHost){
+      action += `<button class="orange" onclick="if(confirm('未提出の人を無効として夜を解決しますか？')) olSend({type:'forceNight'})">強制進行する（ホスト）</button>`;
+    }
+  }else if(view.phase === "result"){
+    action = `
+      <p class="note">朝になりました。ログで結果を確認してください。</p>
+      ${view.isHost
+        ? `<button class="green" onclick="olSend({type:'nextDay'})">次の日へ</button>`
+        : `<p class="note">ホストが次の日へ進めるのを待っています。</p>`}
+    `;
+  }
+
+  return `
+    ${olMyRoleHTML(view)}
+    <div class="card">
+      <div class="big">${view.phase === "ended" ? "ゲーム終了" : displayDay + "日目：" + phaseLabel}</div>
+      ${action}
+    </div>
+    <div class="card">
+      <h3>生存状況</h3>
+      ${olPlayersHTML(view)}
+    </div>
+    <div class="card">
+      <h3>ログ</h3>
+      <div class="log">${esc(view.logs.join("\n"))}</div>
+    </div>`;
+}
+
+function olNightActionHTML(view, alive){
+  const me = view.me;
+  const kind = me.nightKind;
+  if(kind === "restricted"){
+    return `
+      <p class="note">初夜の能力制限が有効なため、この役職は特殊能力を使えません。</p>
+      <button onclick="olSend({type:'nightAction',targetId:null})">夜を終える</button>`;
+  }
+  if(kind === "medium"){
+    return `<button class="green" onclick="olSend({type:'nightAction',targetId:null})">霊媒結果を見る</button>`;
+  }
+  if(kind === "target"){
+    let choices = alive.filter(p => p.id !== me.id);
+    let guide = "";
+    let button = "";
+    if(me.role === "人狼"){
+      guide = "襲撃対象を選んでください。（人狼同士の選択は、多い方／同数ならランダムで決まります）";
+      button = `<button class="red" onclick="olSubmitNight()">襲撃する</button>`;
+      // 人狼の候補から仲間を除くため、wolfNamesで判定
+      choices = choices.filter(p => !me.wolfNames.includes(p.name));
+    }else if(me.role === "占い師"){
+      guide = "占う相手を選んでください。";
+      button = `<button class="green" onclick="olSubmitNight()">占う</button>`;
+    }else if(me.role === "騎士"){
+      guide = "守る相手を選んでください。自分は守れません。";
+      button = `<button class="green" onclick="olSubmitNight()">守る</button>`;
+    }else if(me.role === "復讐者"){
+      guide = "仇敵にする相手を1人選んでください。この行動は一度だけです。";
+      button = `<button class="red" onclick="olSubmitNight()">仇敵にする</button>`;
+    }
+    return `<p class="note">${guide}</p>${olChoiceButtons(choices, me.role === "人狼" || me.role === "復讐者")}${button}`;
+  }
+  return `
+    <p class="note">特殊能力はありません。夜が明けるのを待ちましょう。</p>
+    <button onclick="olSend({type:'nightAction',targetId:null})">夜を終える</button>`;
+}
+
+function olSubmitVote(){
+  if(!olSelected){
+    alert("投票先を選んでください。");
+    return;
+  }
+  olSend({type:"vote", targetId:olSelected});
+}
+
+function olSubmitNight(){
+  if(!olSelected){
+    alert("対象を選んでください。");
+    return;
+  }
+  if(!confirm("この対象で提出しますか？\n夜アクションは提出後に変更できません。")) return;
+  olSend({type:"nightAction", targetId:olSelected});
+}
+
+function renderOnlineRoom(){
+  const view = olView;
+  if(!view) return;
+
+  const key = view.phase + ":" + view.day + ":" + (view.voteCandidates ? "revote" : "");
+  if(key !== olSelectionKey){
+    olSelectionKey = key;
+    olSelected = view.me?.myVote || "";
+  }
+
+  // 入力中の値を保持（ホストの設定入力が再描画で消えないように）
+  const active = document.activeElement;
+  const activeRole = active?.classList?.contains("olRoleCount") ? active.dataset.role : null;
+  const activeValue = activeRole ? active.value : null;
+
+  const leaveLabel = view.isHost ? "部屋を閉じる" : "部屋から退出する";
+  $("olRoomContent").innerHTML =
+    (view.phase === "lobby" ? olLobbyHTML(view) : olGameHTML(view)) +
+    `<button class="gray" onclick="olLeaveRoom()">${leaveLabel}</button>`;
+
+  if(activeRole){
+    const input = document.querySelector(`.olRoleCount[data-role="${activeRole}"]`);
+    if(input){
+      input.value = activeValue;
+      input.focus();
+    }
+  }
+
+  // ログを最下部へ
+  document.querySelectorAll("#olRoomContent .log").forEach(el => {
+    el.scrollTop = el.scrollHeight;
+  });
+
+  olStartTimer();
+}
+
+function olStartTimer(){
+  clearInterval(olTimerInterval);
+  const update = () => {
+    const el = $("olTimerText");
+    if(!el || !olView) return;
+    const remain = Math.max(0, Math.round((olView.dayEndsAt - (Date.now() + olServerOffset)) / 1000));
+    el.textContent = formatTimer(remain);
+  };
+  update();
+  olTimerInterval = setInterval(update, 500);
+}
+
+function initOnline(){
+  updateOnlineResumeButton();
+  const params = new URLSearchParams(location.search);
+  const roomCode = params.get("room");
+  if(roomCode && /^\d{6}$/.test(roomCode)){
+    const session = olLoadSession();
+    if(session && session.code === roomCode){
+      olSession = session;
+      olConnect();
+      return;
+    }
+    $("olJoinCode").value = roomCode;
+    show("onlineEntry");
+    return;
+  }
+  show("home");
+}
+
+
 window.addEventListener("beforeunload", saveGameState);
-show("home");
+initOnline();
 </script>
 </body>
 </html>
