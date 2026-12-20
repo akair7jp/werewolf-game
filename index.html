@@ -213,7 +213,6 @@ hr{border:0;border-top:1px solid #374151;margin:14px 0}
   font-size:19px;
   border-radius:0;
 }
-.collapseToggle span{float:right}
 .connOk{color:#4ade80}
 .connNg{color:#fca5a5}
 .errorBox{
@@ -416,8 +415,8 @@ hr{border:0;border-top:1px solid #374151;margin:14px 0}
       <canvas id="olJoinQr" class="joinQr" width="200" height="200" role="img" aria-label="参加リンクのQRコード"></canvas>
       <div class="note">QRコードを読み取って参加</div>
     </div>
-    <p class="note" id="olJoinLinkText" style="word-break:break-all"></p>
-    <button class="gray" onclick="copyOnlineJoinLink()">参加リンクをコピー</button>
+    <p class="note hidden" id="olJoinLinkText" style="word-break:break-all"></p>
+    <button class="gray hidden" id="olCopyJoinLinkBtn" onclick="copyOnlineJoinLink()">参加リンクをコピー</button>
     <p id="olConnStatus" class="note connNg">接続中...</p>
     <div id="olErrorBox" class="errorBox hidden"></div>
   </div>
@@ -2033,6 +2032,7 @@ let olSelected = "";
 let olSelectionKey = "";
 let olRoleHidden = false;
 let olRolesOpen = false;
+let olPlayersOpen = false;
 let olRolesCode = "";
 let olReconnectTimer = null;
 let olReconnectDelay = 1000;
@@ -2180,7 +2180,10 @@ function olConnect(){
   olIntentionalClose = false;
   show("onlineRoom");
   $("olRoomCode").textContent = olSession.code;
-  $("olJoinLinkText").textContent = "参加リンク：" + olJoinLink(olSession.code);
+  // 参加リンクとコピーボタンはホストのみ表示（状態受信後にrenderOnlineRoomで出す）
+  $("olJoinLinkText").textContent = "";
+  $("olJoinLinkText").classList.add("hidden");
+  $("olCopyJoinLinkBtn").classList.add("hidden");
   $("olJoinQrWrap").classList.remove("hidden");
   olRenderJoinQr();
   olSetConnStatus(false, "接続中...");
@@ -2356,10 +2359,11 @@ function olLobbyHTML(view){
     </div>
   `).join("");
 
-  // 部屋が変わったら役職人数は折りたたみに戻す（同じ部屋の再描画では開閉状態を保つ）
+  // 部屋が変わったら参加者欄・役職人数は折りたたみに戻す（同じ部屋の再描画では開閉状態を保つ）
   if(olSession && olRolesCode !== olSession.code){
     olRolesCode = olSession.code;
     olRolesOpen = false;
+    olPlayersOpen = false;
   }
 
   const rolesBody = `
@@ -2368,11 +2372,18 @@ function olLobbyHTML(view){
       </div>
       <div class="grid">${roleInputs}</div>`;
 
+  const playersBody = `
+      ${playerRows || `<p class="note">まだ参加者がいません。参加コードを共有してください。</p>`}
+      ${view.hostPlays ? "" : `<p class="note">ホストは進行専用です。</p>`}`;
+
   return `
     <div class="card">
+      ${isHost ? `
       <h3>参加者（${view.players.length}人）</h3>
-      ${playerRows || `<p class="note">まだ参加者がいません。参加コードを共有してください。</p>`}
-      ${view.hostPlays ? "" : `<p class="note">ホストは進行専用です。</p>`}
+      ${playersBody}` : `
+      <button type="button" class="collapseToggle" aria-expanded="${olPlayersOpen}"
+        onclick="olPlayersOpen=!olPlayersOpen; renderOnlineRoom()">${olPlayersOpen ? "▼" : "▶"} 参加者（${view.players.length}人）</button>
+      <div id="olPlayersBody" class="${olPlayersOpen ? "" : "hidden"}">${playersBody}</div>`}
     </div>
     ${isHost ? `
     <div class="card">
@@ -2398,7 +2409,7 @@ function olLobbyHTML(view){
     </div>` : `
     <div class="card">
       <button type="button" class="collapseToggle" aria-expanded="${olRolesOpen}"
-        onclick="olRolesOpen=!olRolesOpen; renderOnlineRoom()">役職人数<span>${olRolesOpen ? "▼" : "▶"}</span></button>
+        onclick="olRolesOpen=!olRolesOpen; renderOnlineRoom()">${olRolesOpen ? "▼" : "▶"} 役職人数</button>
       <div id="olRolesBody" class="${olRolesOpen ? "" : "hidden"}">${rolesBody}</div>
       <p class="note">ホストが設定して開始するのを待っています。</p>
     </div>`}`;
@@ -2583,6 +2594,12 @@ function renderOnlineRoom(){
   if(!view) return;
 
   $("olJoinQrWrap").classList.toggle("hidden", view.phase !== "lobby");
+
+  // 参加リンクとコピーボタンはホストのみ表示（参加者側では出さない）
+  const linkText = $("olJoinLinkText");
+  linkText.textContent = view.isHost && olSession ? "参加リンク：" + olJoinLink(olSession.code) : "";
+  linkText.classList.toggle("hidden", !view.isHost);
+  $("olCopyJoinLinkBtn").classList.toggle("hidden", !view.isHost);
 
   const key = view.phase + ":" + view.day + ":" + (view.voteCandidates ? "revote" : "");
   if(key !== olSelectionKey){
